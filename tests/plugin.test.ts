@@ -169,7 +169,7 @@ test('the permissions the plugin asks for are valid, minimal and enough for ever
   const tools = (Array.isArray(contract.tools) ? contract.tools : Object.values(contract.tools ?? contract)) as { name: string; securitySchemes: { scopes: string[] }[] }[];
   const overview = tools.find(tool => tool.name === 'get_overview')!.securitySchemes[0].scopes;
   for (const scope of overview) assert.ok(PLUGIN_SCOPES.includes(scope), `get_overview declares ${scope}`);
-  // The operations behind the other two commands (services/journey_sidebar.py, mcp/v2/tools/jobs.py).
+  // The operations behind the other two commands.
   for (const scope of ['read:analytics', 'read:campaigns', 'write:applications']) assert.ok(PLUGIN_SCOPES.includes(scope), scope);
   // Nothing that writes beyond saving a link.
   assert.deepEqual(PLUGIN_SCOPES.filter(scope => scope.startsWith('write:')), ['write:applications']);

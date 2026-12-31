@@ -9,7 +9,7 @@ const input = { expected_account_id: owner, format: 'json' as const };
 const hash = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
 const ready = (data: unknown) => Response.json({ outcome: 'ready', data, next_action: { kind: 'none', label: '' } });
 const counts = Object.fromEntries(['user', 'applications', 'resume_templates', 'job_searches', 'contacts', 'companies',
-  'tasks', 'interview_steps', 'mutation_receipts', 'resume_imports', 'job_hunt_preferences'].map(key => [key, 1]));
+  'tasks', 'interview_steps', 'mutation_receipts', 'action_approvals', 'resume_imports', 'job_hunt_preferences'].map(key => [key, 1]));
 function source(bytes = Buffer.from('🙂é supplied records.'.repeat(70000)), format: 'json' | 'zip' = 'json') {
   const manifest = { account_id: owner, format, exported_at: '2026-10-23T12:34:56+00:00',
     filename: 'job-search-export-20261023.' + format, mime: format === 'json' ? 'application/json' : 'application/zip',

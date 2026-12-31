@@ -6,7 +6,9 @@ export type InterviewFields = { title?: string; step_type?: string | null; notes
   format?: string | null; status_override?: string | null; tags?: string[] | null; scheduled_at?: string | null;
   scheduled_end_at?: string | null; completed_at?: string | null; skipped_at?: string | null; sort_order?: number | null;
   prep_checklist?: unknown[] | null; feedback?: JsonObject | null; duration_minutes?: number | null;
-  task_ids?: string[] | null; interviewer_ids?: string[] | null };
+  task_ids?: string[] | null; interviewer_ids?: string[] | null; transcript?: InterviewTranscript | null };
+/** One transcript: `text`, or `text_parts` (at most two) joined in order for longer ones. */
+export type InterviewTranscript = { text?: string | null; text_parts?: string[] | null; source?: string | null; recorded_at?: string | null };
 export type InterviewRecordRead = { interview_id: string; expected_application_id?: string | null };
 export type InterviewRecordList = { application_id?: string | null; page?: number };
 export type InterviewRecord = { id: string; application_id: string; search_id: string | null; revision: number; fingerprint: string; interview: JsonObject };
@@ -23,8 +25,20 @@ const nullableId = (v: unknown) => v === null || uuid(v);
 const nullableText = (v: unknown) => v === null || typeof v === 'string';
 const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 const keys = ['title', 'step_type', 'notes', 'location', 'format', 'status_override', 'tags', 'scheduled_at', 'scheduled_end_at',
-  'completed_at', 'skipped_at', 'sort_order', 'prep_checklist', 'feedback', 'duration_minutes', 'task_ids', 'interviewer_ids'];
+  'completed_at', 'skipped_at', 'sort_order', 'prep_checklist', 'feedback', 'duration_minutes', 'task_ids', 'interviewer_ids', 'transcript'];
 
+const filled = (value: unknown) => typeof value === 'string' && value.length > 0;
+/** A transcript needs exactly one of `text` or `text_parts`; the text itself is never echoed in an error. */
+export function transcriptInput(v: unknown): InterviewTranscript {
+  shape(v, ['text', 'text_parts', 'source', 'recorded_at']);
+  const hasText = v.text !== undefined && v.text !== null, hasParts = v.text_parts !== undefined && v.text_parts !== null;
+  if (hasText === hasParts) fail();
+  if (hasText && !(text(v.text, 100000) && filled(v.text))) fail();
+  if (hasParts && !(Array.isArray(v.text_parts) && v.text_parts.length >= 1 && v.text_parts.length <= 2 &&
+    v.text_parts.every(part => text(part, 100000) && filled(part)))) fail();
+  if (!optional(v.source, value => text(value, 60)) || !optional(v.recorded_at, value => text(value, 40))) fail();
+  return v as InterviewTranscript;
+}
 export function fieldsInput(v: unknown): InterviewFields {
   shape(v, keys);
   if (!Object.keys(v).some(key => v[key] !== undefined)) fail();
@@ -37,6 +51,7 @@ export function fieldsInput(v: unknown): InterviewFields {
   for (const key of ['tags', 'task_ids', 'interviewer_ids']) {
     if (!optional(v[key], value => Array.isArray(value) && value.length <= 1000 && value.every(key === 'tags' ? item => typeof item === 'string' : uuid))) fail();
   }
+  if (v.transcript !== undefined && v.transcript !== null) transcriptInput(v.transcript);
   if (!optional(v.prep_checklist, value => Array.isArray(value) && value.length <= 1000) || !optional(v.feedback, record)) fail();
   try { JSON.stringify(v); } catch { fail(); }
   return v as InterviewFields;

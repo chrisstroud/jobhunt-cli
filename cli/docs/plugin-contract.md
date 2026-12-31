@@ -134,6 +134,9 @@ description for every field. What matters to a plugin:
   fact could not be read with this connection.
 - `access.kind` is `free`, `trial`, `subscribed`, `read_only` or `review`; for a `trial`, `ends_on`
   and `days_left` say when it ends. Show them as facts, never as a warning.
+- **Open the application, not a list.** A task row or interview round that belongs to a job carries
+  `job_id` and `application_url`, the job's page on jobhunt.app where the person follows the work and its
+  timeline. A task with no job has both `null`: open the overview, or show it without a link.
 - It contains the person's name and job titles. Do not write it to logs.
 - A field this connection has no permission for is left out or marked in `not_included`.
 
@@ -189,8 +192,13 @@ description for every field. What matters to a plugin:
         "id": "00000000-0000-4000-8000-0000000000a1",
         "title": "Send a thank-you note",
         "due": "2026-11-16",
-        "job_id": null,
-        "due_days": 2
+        "job_id": "00000000-0000-4000-8000-0000000000b1",
+        "application_url": "https://jobhunt.app/app/applications/id/00000000-0000-4000-8000-0000000000b1",
+        "due_days": 2,
+        "job": {
+          "company": "Example Co",
+          "title": "Sample Engineer"
+        }
       }
     ],
     "due_in_next_7_days": [
@@ -199,6 +207,7 @@ description for every field. What matters to a plugin:
         "title": "Update the sample resume",
         "due": "2026-11-20",
         "job_id": null,
+        "application_url": null,
         "due_in_days": 2
       }
     ],
@@ -210,8 +219,10 @@ description for every field. What matters to a plugin:
         "round": "Phone screen",
         "scheduled_at": "2026-11-19T17:00:00Z",
         "on": "2026-11-19",
+        "job_id": "00000000-0000-4000-8000-0000000000b1",
         "company": "Example Co",
-        "title": "Sample Engineer"
+        "title": "Sample Engineer",
+        "application_url": "https://jobhunt.app/app/applications/id/00000000-0000-4000-8000-0000000000b1"
       }
     ],
     "total": 1

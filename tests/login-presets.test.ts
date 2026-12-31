@@ -3,7 +3,7 @@ import test from 'node:test';
 import { FULL_SCOPES, INTEGRATION_SCOPES, LOGIN_PRESETS, LOGIN_SCOPES, READ_ONLY_SCOPES, loginScopes } from '../cli/src/oauth.ts';
 import { PLUGIN_SCOPES } from '../cli/src/plugin.ts';
 
-// What each MCP tool needs for the everyday writes the guides promise (mcp/v2/contract.json securitySchemes).
+// What each MCP tool needs for the everyday writes the guides promise.
 const EVERYDAY_WRITES = ['write:applications', 'write:tasks', 'write:contacts', 'write:interviews', 'write:documents', 'write:highlights'];
 // Writes that change what the person publishes or how the search is organised: opt-in, never in a bare login.
 const OPT_IN_WRITES = ['write:profile', 'write:campaigns', 'write:companies'];

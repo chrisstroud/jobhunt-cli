@@ -7,7 +7,7 @@ export type SubmissionRead = { application_id: string; before_id?: string | null
 export type SubmissionOptionsRead = { application_id: string; prepared_before_id?: string | null; external_before_id?: string | null };
 export type RecordSubmission = MutationIntent & {
   application_id: string; expected_revision: number; date: string; user_confirmed: true;
-  evidence?: 'user_report'; destination?: string | null; supersedes_id?: string | null; move_to_applied?: boolean;
+  evidence?: 'user_report' | 'submitted_by_your_ai_at_your_request'; destination?: string | null; supersedes_id?: string | null; move_to_applied?: boolean;
 } & ({ document_knowledge: 'unknown' } | { document_knowledge: 'prepared'; prepared_id: string } |
   { document_knowledge: 'external'; external_document_ids: string[] });
 export function submissionReadInput(value: unknown): SubmissionRead {
@@ -24,7 +24,7 @@ export function recordSubmissionInput(value: unknown): RecordSubmission {
   shape(value, [...intentKeys, 'application_id', 'expected_revision', 'date', 'user_confirmed', 'evidence',
     'document_knowledge', 'prepared_id', 'external_document_ids', 'destination', 'supersedes_id', 'move_to_applied']); intent(value);
   if (!jobId(value.application_id) || !integer(value.expected_revision) || !calendarDate(value.date) || value.user_confirmed !== true ||
-      (value.evidence !== undefined && value.evidence !== 'user_report') || !optional(value.supersedes_id, jobId) ||
+      (value.evidence !== undefined && value.evidence !== 'user_report' && value.evidence !== 'submitted_by_your_ai_at_your_request') || !optional(value.supersedes_id, jobId) ||
       !optional(value.destination, v => text(v, 2048) && (v as string).length > 0) ||
       (value.move_to_applied !== undefined && typeof value.move_to_applied !== 'boolean')) fail();
   if (value.document_knowledge === 'prepared') {
@@ -37,7 +37,7 @@ export function recordSubmissionInput(value: unknown): RecordSubmission {
 }
 export type SubmissionFile = { id: string; name: string; kind: 'prepared' | 'external'; type: string; sha256?: string | null };
 export type Submission = {
-  id: string; application_id: string; date: string; evidence: 'user_report'; document_knowledge: 'prepared' | 'external' | 'unknown';
+  id: string; application_id: string; date: string; evidence: 'user_report' | 'submitted_by_your_ai_at_your_request'; document_knowledge: 'prepared' | 'external' | 'unknown';
   documents: SubmissionFile[]; prepared_id?: string | null; destination?: string | null; destination_known: boolean;
   supersedes_id?: string | null; superseded: boolean; recorded_at: string;
 };
@@ -57,7 +57,7 @@ function files(value: unknown, maximum: number): value is SubmissionFile[] {
   return Array.isArray(value) && value.length <= maximum && value.every(file);
 }
 function submission(value: unknown): value is Submission {
-  return record(value) && jobId(value.id) && jobId(value.application_id) && calendarDate(value.date) && value.evidence === 'user_report' &&
+  return record(value) && jobId(value.id) && jobId(value.application_id) && calendarDate(value.date) && (value.evidence === 'user_report' || value.evidence === 'submitted_by_your_ai_at_your_request') &&
     ['prepared', 'external', 'unknown'].includes(String(value.document_knowledge)) && files(value.documents, 5) &&
     optional(value.prepared_id, jobId) && optional(value.supersedes_id, jobId) && optional(value.destination, v => text(v, 2048)) &&
     typeof value.destination_known === 'boolean' && typeof value.superseded === 'boolean' && text(value.recorded_at, 40);

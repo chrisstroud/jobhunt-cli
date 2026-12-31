@@ -1,7 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { constants, unlinkSync } from 'node:fs';
 import { lstat, mkdir, open, rename, unlink } from 'node:fs/promises';
-import { homedir } from 'node:os';
+import type { FileHandle } from 'node:fs/promises';
+import { homedir, hostname } from 'node:os';
 import path from 'node:path';
 import { JobHuntError, record, validToken } from '../../client/src/index.ts';
 import { processVault } from './native-vault-process.ts';
@@ -43,6 +44,105 @@ function storeProblem(step: string, error: unknown): JobHuntError {
   return new JobHuntError('credential_store_unavailable', 0, undefined, undefined, `${step}${reason ? ` (${reason})` : ''}.`);
 }
 function isMissing(error: unknown) { return record(error) && error.code === 'ENOENT'; }
+function isErrorCode(error: unknown, code: string): boolean { return record(error) && error.code === code; }
+
+const STALE_LOCK_MS = 10 * 60 * 1000;
+const MAX_LOCK_BYTES = 1024;
+
+function isProcessGone(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return false;
+  } catch (error) {
+    return isErrorCode(error, 'ESRCH');
+  }
+}
+
+async function createLock(lockPath: string): Promise<FileHandle> {
+  const handle = await open(lockPath, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+  try {
+    await handle.writeFile(`${JSON.stringify({ pid: process.pid, host: hostname(), started: Date.now() })}\n`, 'utf8');
+    return handle;
+  } catch (error) {
+    await handle.close().catch(() => {});
+    await unlink(lockPath).catch(() => {});
+    throw error;
+  }
+}
+
+async function isStaleLock(lockPath: string, platform: string): Promise<boolean> {
+  let handle: FileHandle;
+  try {
+    handle = await open(lockPath, constants.O_RDONLY | constants.O_NOFOLLOW);
+  } catch {
+    return false;
+  }
+  try {
+    const info = await handle.stat();
+    if (!info.isFile()) return false;
+    if (platform !== 'win32' && process.getuid && info.uid !== process.getuid()) return false;
+    const buffer = Buffer.allocUnsafe(MAX_LOCK_BYTES);
+    const { bytesRead } = await handle.read(buffer, 0, MAX_LOCK_BYTES, 0);
+    const raw = buffer.subarray(0, bytesRead).toString('utf8');
+    let parsed: { pid: number; host: string; started: number } | null = null;
+    if (raw.trim().length > 0) {
+      try {
+        const value: unknown = JSON.parse(raw);
+        if (
+          record(value) &&
+          typeof value.pid === 'number' && Number.isInteger(value.pid) && value.pid > 0 &&
+          typeof value.host === 'string' && value.host.length > 0 &&
+          typeof value.started === 'number' && Number.isFinite(value.started)
+        ) {
+          parsed = { pid: value.pid, host: value.host, started: value.started };
+        }
+      } catch {
+        parsed = null;
+      }
+    }
+    if (parsed && parsed.host === hostname() && isProcessGone(parsed.pid)) return true;
+    const lastSeen = parsed ? Math.max(parsed.started, info.mtimeMs) : info.mtimeMs;
+    return Date.now() - lastSeen > STALE_LOCK_MS;
+  } catch {
+    return false;
+  } finally {
+    await handle.close().catch(() => {});
+  }
+}
+
+/**
+ * Replace a stale lock with our own, or throw credential_busy.
+ *
+ * Only the holder of `<lock>.takeover` (an exclusive create) may move a stale lock aside, and it inspects
+ * the lock again while holding it. Without that, a process that judged the old lock stale could rename
+ * the fresh lock another process had just created in its place, and both would run. A takeover file
+ * left by a hard kill in that short window ages out like a lock.
+ */
+async function takeOverStaleLock(lockPath: string, platform: string): Promise<FileHandle> {
+  const takeoverPath = `${lockPath}.takeover`;
+  const claim = () => open(takeoverPath, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+  let takeover: FileHandle;
+  try {
+    takeover = await claim();
+  } catch (error) {
+    const info = isErrorCode(error, 'EEXIST') ? await lstat(takeoverPath).catch(() => null) : null;
+    if (!info?.isFile() || Date.now() - info.mtimeMs <= STALE_LOCK_MS) throw new JobHuntError('credential_busy');
+    await unlink(takeoverPath).catch(() => {});
+    try { takeover = await claim(); } catch { throw new JobHuntError('credential_busy'); }
+  }
+  try {
+    if (!await isStaleLock(lockPath, platform)) throw new JobHuntError('credential_busy');
+    const stalePath = `${lockPath}.stale-${process.pid}-${Date.now()}`;
+    await rename(lockPath, stalePath);
+    await unlink(stalePath).catch(unlinkError => { if (!isMissing(unlinkError)) throw unlinkError; });
+    return await createLock(lockPath);
+  } catch {
+    throw new JobHuntError('credential_busy');
+  } finally {
+    await takeover.close().catch(() => {});
+    await unlink(takeoverPath).catch(() => {});
+  }
+}
 
 /** Every caller holds this store's lock across load/refresh/save or logout. */
 export class CredentialStore {
@@ -70,19 +170,26 @@ export class CredentialStore {
   }
   async locked<T>(operation: () => Promise<T>): Promise<T> {
     await this.directory();
-    let lock;
-    try { lock = await open(`${this.file}.lock`, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600); }
-    catch { throw new JobHuntError('credential_busy'); }
-    // Normal interruption must not strand the refresh lock. A hard kill remains
-    // fail-closed and requires the documented manual recovery.
-    const cleanup = () => { try { unlinkSync(`${this.file}.lock`); } catch { /* Best effort at process exit. */ } };
+    const lockPath = `${this.file}.lock`;
+    let lock: FileHandle;
+    try {
+      lock = await createLock(lockPath);
+    } catch (error) {
+      if (!isErrorCode(error, 'EEXIST') || !await isStaleLock(lockPath, this.platform)) {
+        throw new JobHuntError('credential_busy');
+      }
+      lock = await takeOverStaleLock(lockPath, this.platform);
+    }
+    // Normal interruption must not strand the refresh lock. A lock left behind
+    // by a hard kill is taken over once its owner process is gone or it ages out.
+    const cleanup = () => { try { unlinkSync(lockPath); } catch { /* Best effort at process exit. */ } };
     const interrupt = () => process.exit(130);
     const terminate = () => process.exit(143);
     process.once('exit', cleanup); process.once('SIGINT', interrupt); process.once('SIGTERM', terminate);
     try { return await operation(); }
     finally {
       process.removeListener('exit', cleanup); process.removeListener('SIGINT', interrupt); process.removeListener('SIGTERM', terminate);
-      await lock.close(); await unlink(`${this.file}.lock`);
+      await lock.close(); await unlink(lockPath);
     }
   }
   private async metadata(): Promise<Metadata | null> {
