@@ -103,8 +103,8 @@ export type { ProfilePhotoHostFile, ProfilePhotoFileOriginal } from './profile-f
 export { profilePhotoFileOriginal, prepareProfilePhotoOriginal, prepareProfilePhotoFile, profilePhotoFileReceipt } from './profile-file-contracts.ts';
 import * as documentSettings from './document-settings-contracts.ts';
 export type { DocumentDefaults, DocumentSettingsData, DocumentSettingsWrite } from './document-settings-contracts.ts';
-import { JobHuntError, record, type JsonObject } from './protocol.ts';
-export { JobHuntError, record, type JsonObject } from './protocol.ts';
+import { JobHuntError, approvalLink, errorMeta, record, type JsonObject } from './protocol.ts';
+export { JobHuntError, record, type ApprovalLink, type JobHuntErrorExtra, type JsonObject } from './protocol.ts';
 import * as tasks from './task-contracts.ts';
 import type { JourneyResult } from './task-contracts.ts';
 import * as records from './application-record-contracts.ts';
@@ -406,8 +406,10 @@ export class JobHuntClient {
         ?? ({ 401: 'unauthorized', 403: 'forbidden', 404: 'resource_not_found', 409: 'conflict', 429: 'rate_limited' } as Record<number, string>)[response.status]
         ?? 'service_unavailable';
       const retry = Number(response.headers.get('Retry-After'));
+      const extra = { meta: errorMeta(record(first) ? first.meta : undefined),
+        approval: approvalLink(record(body) ? body.approval : undefined) };
       throw new JobHuntError(code, response.status, requestId,
-        response.headers.has('Retry-After') && Number.isSafeInteger(retry) && retry >= 0 ? retry : undefined);
+        response.headers.has('Retry-After') && Number.isSafeInteger(retry) && retry >= 0 ? retry : undefined, undefined, extra);
     }
     if (invalidJSON || (body === null && response.status !== 200)) throw new JobHuntError('invalid_response', response.status, requestId);
     return body;

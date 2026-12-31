@@ -16,7 +16,7 @@ export type AccountExportChunk = AccountExportManifest & {
   chunk_index: number; content_base64: string; chunk_sha256: string;
 };
 const groups = ['user', 'applications', 'resume_templates', 'job_searches', 'contacts', 'companies',
-  'tasks', 'interview_steps', 'mutation_receipts', 'resume_imports', 'job_hunt_preferences'];
+  'tasks', 'interview_steps', 'mutation_receipts', 'action_approvals', 'resume_imports', 'job_hunt_preferences'];
 const fields = ['account_id', 'format', 'exported_at', 'filename', 'mime', 'size_bytes', 'sha256', 'chunk_bytes', 'chunk_count', 'record_counts'];
 const digest = (v: unknown): v is string => typeof v === 'string' && /^[a-f0-9]{64}$/u.test(v);
 const integer = (v: unknown, min = 1): v is number => Number.isSafeInteger(v) && Number(v) >= min;

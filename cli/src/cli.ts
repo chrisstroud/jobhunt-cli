@@ -53,6 +53,7 @@ import { bookmarkSaveInput } from '../../client/src/bookmark-contracts.ts';
 import { inputJSON } from './input.ts';
 import { pluginCommand, pluginOneWord, pluginOptions, pluginStatus, signedOut } from './plugin.ts';
 import { record } from '../../client/src/protocol.ts';
+import { callArguments, callOperation, callOptions, listOperations, operationFor, queryFor } from './call.ts';
 
 export type IO = {
   env: NodeJS.ProcessEnv; stdin: Readable; stdout: Writable; stderr: Writable;
@@ -74,6 +75,10 @@ const help = `jobhunt — JobHunt command line client
   activity [--days N] [--time-zone ZONE]
                                   Recorded actions per day for a contribution graph (default 365 days)
   jobs save URL                   Save a posting link to To Apply (the save_job tool)
+  call OPERATION [--args JSON|@FILE|-]
+                                  Call any public operation and print its result exactly
+  operations list [--stability stable|preview]
+                                  The operations call knows, with stability, scopes and method
   extensions prepare-recipient --file PLAN_JSON --output RECIPIENT_JSON --confirm ACCOUNT_ID
   extensions recipient --recipient-file RECIPIENT_JSON
   extensions review-create --recipient-file RECIPIENT_JSON --output ORIGINAL_JSON
@@ -418,6 +423,8 @@ const help = `jobhunt — JobHunt command line client
   interviews update --file JSON   Partially edit exact reviewed fields/dates/preparation
   interviews delete --file JSON --confirm INTERVIEW_ID
                                   Delete reviewed interview; inspect separate calendar cleanup
+  interviews transcript save INTERVIEW_ID --file T.json [--request-id ID]
+                                  Save a call transcript (text or text_parts) to an interview
   interviews list [--page N]
   interviews set-status --file JSON
                                   Complete, skip, reopen, cancel, mark no-show or reschedule
@@ -640,6 +647,7 @@ const commandOptions: Record<string, string[]> = {
   ...huntPageOptions,
   ...exportOptions,
   ...crmOptions, ...huntOptions, ...huntSettingsOptions, ...pipelineOptions, ...screeningInterviewOptions, ...libraryOptions,
+  ...callOptions,
   mcp: [], 'auth login': ['no-browser', 'scopes', 'preset'], 'auth logout': ['local-only'], 'auth status': [], whoami: [], 'account connected': [],
   'applications list': ['page', 'page-size', 'search', 'status'], 'applications get': [],
   'applications create': ['title', 'company', 'url', 'source', 'hunt', 'file'],
@@ -674,7 +682,7 @@ function exitCode(error: JobHuntError) {
   if (error.status === 404 || error.status === 410) return 8;
   if (error.status === 409) return 5;
   if (error.status === 429) return 6;
-  if ([400, 413, 415, 422].includes(error.status) || /^(invalid_input|invalid_origin|invalid_profile|usage_error|confirmation_required|non_interactive_login|invalid_config_directory)/u.test(error.code)) return 2;
+  if ([400, 413, 415, 422].includes(error.status) || /^(invalid_input|invalid_origin|invalid_profile|usage_error|confirmation_required|non_interactive_login|invalid_config_directory|unknown_operation|arguments_too_large)/u.test(error.code)) return 2;
   return 7;
 }
 function number(value: string | boolean | undefined, fallback?: number) {
@@ -707,20 +715,23 @@ export async function runCLI(args: string[], io: IO, version: string): Promise<n
     if (new Set(names).size !== names.length) throw new JobHuntError('usage_error');
     if (values.help || args.length === 0) { io.stdout.write(help); return 0; }
     if (values.version) { io.stdout.write(json ? JSON.stringify({ version }) + '\n' : version + '\n'); return 0; }
+    // `interviews transcript save ID` is one command with a target; fold its middle words into one.
+    if (positionals[0] === 'interviews' && positionals[1] === 'transcript' && positionals[2] === 'save') positionals.splice(1, 2, 'transcript-save');
     const oneWord = positionals[0] === 'whoami' || positionals[0] === 'mcp' || (positionals.length === 1 && pluginOneWord.has(positionals[0]));
-    const command = oneWord ? positionals[0] : positionals.slice(0, 2).join(' ');
+    const command = positionals[0] === 'call' ? 'call' : oneWord ? positionals[0] : positionals.slice(0, 2).join(' ');
     if (!(command in commandOptions) || names.some(name => !globalOptions.includes(name) && !commandOptions[command].includes(name))) throw new JobHuntError('usage_error');
     const needsTarget = ['jobs save', 'applications get', 'applications update', 'applications delete', 'contacts get', 'contacts update', 'contacts delete',
       'imports get', 'imports cancel', 'imports stop', 'tasks get', 'tasks history', 'tasks complete', 'tasks reopen', 'operations get', 'applications workspace', 'stage-templates get'].includes(command) || compensationTargets.has(command) || pipelineCommandTargets.has(command) || documentCommandTargets.has(command) || packageCommandTargets.has(command) || profileCommandTargets.has(command) || exportTargets.has(command) || crmTargets.has(command) || huntTargets.has(command) || screeningInterviewTargets.has(command) || publicationTargets.has(command) || libraryTargets.has(command) || highlightTargets.has(command) || workspaceReadTargets.has(command) || interviewRecordTargets.has(command) || interviewPreparationTargets.has(command) || calendarTargets.has(command) || apiKeyTargets.has(command) || command === 'extensions get' || webhookTargets.has(command);
-    if (positionals.length !== (oneWord ? 1 : needsTarget ? 3 : 2)) throw new JobHuntError('usage_error');
+    if (positionals.length !== (command === 'call' ? 2 : oneWord ? 1 : needsTarget ? 3 : 2)) throw new JobHuntError('usage_error');
     if (command === 'auth login' && values['non-interactive']) throw new JobHuntError('non_interactive_login');
-    if (values.file === '-' && values['token-stdin']) throw new JobHuntError('usage_error');
+    if ((values.file === '-' || values.args === '-') && values['token-stdin']) throw new JobHuntError('usage_error');
     const profile = typeof values.profile === 'string' ? values.profile : 'default';
     const baseOptions = { origin: typeof values.origin === 'string' ? values.origin : DEFAULT_ORIGIN,
       allowLoopback: values['allow-loopback'] === true, timeoutMs: number(values.timeout, 15000), fetchImpl: io.fetchImpl };
     const publicClient = new JobHuntClient(baseOptions);
     const origin = publicClient.origin;
     const output = (value: unknown) => io.stdout.write((json ? JSON.stringify(value) : human(value)) + '\n');
+    if (command === 'operations list') { output(listOperations(values.stability as string | undefined)); return 0; }
     if (Object.hasOwn(erasureRecoveryOptions, command)) {
       if (values['token-stdin']) throw new JobHuntError('usage_error');
       output(await erasureRecoveryCommand(command, values, { ...baseOptions, origin })); return 0;
@@ -746,6 +757,15 @@ export async function runCLI(args: string[], io: IO, version: string): Promise<n
       // Environment credentials default to production, never to an arbitrary override.
       external = { origin: io.env.JOBHUNT_TOKEN_ORIGIN ?? DEFAULT_ORIGIN, token: io.env.JOBHUNT_TOKEN };
       if (external.origin !== origin || !validToken(external.token)) throw new JobHuntError('credential_origin_mismatch');
+    }
+    // `call` checks the operation and reads and checks its arguments before any saved sign-in is opened or
+    // locked, so a slow stdin or a bad file never holds the credential lock (which `jobhunt mcp` shares).
+    let prepared: { operation: ReturnType<typeof operationFor>; args: Awaited<ReturnType<typeof callArguments>> } | undefined;
+    if (command === 'call') {
+      const operation = operationFor(positionals[1], external?.token.startsWith('jsk_') === true);
+      const args = await callArguments(values.args, io.stdin);
+      queryFor(operation, args);
+      prepared = { operation, args };
     }
     const store = io.storeFactory?.(origin, profile) ?? new CredentialStore(origin, profile, { directory: configDirectory(io.env) });
     if (command === 'auth login') {
@@ -785,6 +805,7 @@ export async function runCLI(args: string[], io: IO, version: string): Promise<n
       }
       const client = new JobHuntClient({ ...baseOptions, credential });
       if (Object.hasOwn(pluginOptions, command)) { output(await pluginCommand(command, positionals[2], values, client, io.now)); return; }
+      if (command === 'call' && prepared) { output(await callOperation(client, prepared.operation, prepared.args)); return; }
       if (Object.hasOwn(extensionIssuanceOptions, command)) output(await extensionIssuanceCommand(command, values, client));
       else if (Object.hasOwn(webhookIssuanceOptions, command)) output(await webhookIssuanceCommand(command, values, client));
       else if (Object.hasOwn(webhookOptions, command)) output(await webhookCommand(command, positionals[2], values, client, io.stdin));
@@ -907,9 +928,13 @@ export async function runCLI(args: string[], io: IO, version: string): Promise<n
     return 0;
   } catch (error) {
     const safe = error instanceof JobHuntError ? error : new JobHuntError('internal_error');
+    const operation = typeof safe.meta?.operation === 'string' ? safe.meta.operation : undefined;
     const result = { code: safe.code, status: safe.status, request_id: safe.requestId, retry_after_seconds: safe.retryAfterSeconds,
-      ...(safe.detail ? { message: safe.detail } : {}) };
-    io.stderr.write(json ? JSON.stringify({ error: result }) + '\n' : `JobHunt: ${safe.code}${safe.requestId ? ` (request ${safe.requestId})` : ''}.\n`);
+      ...(safe.detail ? { message: safe.detail } : {}), ...(safe.approval ? { approval_url: safe.approval.url } : {}),
+      ...(operation ? { operation } : {}) };
+    // A change that waits for the person: where they approve it, or the operation that asks them.
+    const next = safe.approval ? ` Approve it on jobhunt.app: ${safe.approval.url}` : operation ? ` Use the operation ${operation}.` : '';
+    io.stderr.write(json ? JSON.stringify({ error: result }) + '\n' : `JobHunt: ${safe.code}${safe.requestId ? ` (request ${safe.requestId})` : ''}.${next}\n`);
     return exitCode(safe);
   }
 }

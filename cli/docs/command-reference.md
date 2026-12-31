@@ -700,6 +700,37 @@ locally verified prerelease commands; hosted/public distribution, account-wide
 preferences, bulk application reassignment and the remaining pipeline-operation
 inventory still need acceptance.
 
+## Call any operation
+
+`jobhunt call` reaches every public operation at `/api/v1/journey/<operation>`, the same ones the
+API reference lists, with your saved sign-in or `JOBHUNT_TOKEN`. It prints the service's result
+exactly and uses the usual exit codes; it never retries.
+
+```sh
+jobhunt operations list --json
+jobhunt operations list --stability stable --json
+jobhunt call list_tasks_v2 --args '{"page":1}' --json
+jobhunt call create_task_v2 --args @task.json --json
+echo '{"title":"Send a thank-you note","request_id":"…"}' | jobhunt call create_task_v2 --args - --json
+```
+
+- `operations list` works offline. Each row has `name`, `stability` (`stable` or `preview`),
+  `scopes`, `read_only` and `method`. A stable operation keeps its input and output until a new
+  major version; a preview one may still change.
+- A read is sent as `GET` with `?arguments=<json>`; a write as `POST` with the JSON body. `--args`
+  takes one JSON object, `@FILE` or `-` for stdin, up to 512 KB. Keep a write's `request_id` and
+  send the same arguments again to retry it safely.
+- An operation your connection was not granted ends with exit `4` (`insufficient_scope`).
+- Operations that create or hand over a credential (API keys, extension connections, webhooks and
+  their signing secrets) are refused to a JobHunt sign-in before anything is sent, exit `4`
+  (`token_not_valid_here`), as the service refuses them to OAuth tokens. Create those on the
+  website, or call them with an API key in `JOBHUNT_TOKEN`.
+- A read sends its arguments in the URL, at most 8 KB (exit `2`, `arguments_too_large`).
+- Arguments are read and checked before the saved sign-in is opened, so a slow `--args -` never
+  holds the sign-in that `jobhunt mcp` also uses.
+- An operation this version does not know ends with exit `2` (`unknown_operation`); update the
+  command.
+
 ## Authentication
 
 ```sh
@@ -907,8 +938,8 @@ and profile. Do not copy credential files or inspect them in shared logs.
 Near-expiry credentials rotate before the operation and are saved atomically.
 One process per profile may refresh or use a saved credential at a time. A second
 process receives `credential_busy`. Normal Ctrl-C/termination releases the lock.
-After a hard kill, first confirm no JobHunt CLI process is running, then remove
-only that profile's stale `.json.lock` file in the directory above. Never delete
+After a hard kill, the next command takes over the stale lock by itself: when
+the process that held it is gone, or after 10 minutes. Never delete
 the `.json` credential while another process is using it. A network failure
 during rotation may require a fresh login because the server could already have
 consumed the old refresh token.
@@ -2224,7 +2255,7 @@ jobhunt tasks update --profile tasks --file edit.json --json
 An edit file needs `task_id`, `expected_revision`, `request_id`, optional
 `expected_account_id`, and the requested `title`, `description`, `due_at` or
 `is_active`. Omitted fields stay unchanged; null description/deadline clears it.
-Calendar dates stay on their supplied day. Timed deadlines need a timezone.
+Calendar dates stay on their supplied day. A time without an offset is in the account timezone.
 A stale revision exits 5: read again and review the difference before editing.
 
 For a recurring task, replace `due_at` in the create input with `recurrence`,
@@ -2892,6 +2923,19 @@ nullable fields and empty lists clear collections. As in the native API,
 offsets normalize to UTC; timestamps without offsets are interpreted as UTC.
 Completion history records actual null-to-value transitions only; retries do not
 repeat history or webhook jobs. These fingerprints differ from `set-status`.
+
+`interviews transcript save INTERVIEW_ID --file transcript.json [--request-id UUID]`
+saves a call transcript to one interview; it needs `read:interviews` and
+`write:interviews`. The file (or `--file -` for stdin, at most 2 MiB) holds one JSON
+object with exactly one of `text` (1 to 100,000 characters) or `text_parts` (one or two
+such strings, joined in order, for transcripts up to 200,000 characters), plus optional
+`source` (up to 60 characters) and `recorded_at` (up to 40 characters). The command
+checks the id and the file before any request, reads the current record for its revision
+and fingerprint, then sends one reviewed update with only the transcript field. A missing,
+unreadable, oversized or malformed file fails with `invalid_input`; errors never include
+transcript text, paths or credentials. `--json` prints the updated record and operation
+exactly as `interviews update` does. Pass the same `--request-id` when retrying an
+interrupted save; without it a new one is generated.
 
 Record creates/edits send no calendar invitations. Deletion preserves contacts
 and tasks, and reports existing synced-event cleanup separately as not scheduled,

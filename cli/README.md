@@ -2,7 +2,7 @@
 
 The command line for [JobHunt](https://jobhunt.app). Sign in once in your browser, then read where
 your job search stands, see your recent activity and save a posting from a terminal, a script or a
-desktop plugin. It uses the same account, permissions and data as the website and your AI assistant.
+desktop plugin. It uses the same account, permissions and data as the website and your AI.
 
 ## Install
 
@@ -32,8 +32,9 @@ asks for.
 | --- | --- |
 | `jobhunt status` | `{"signed_in": true}` or `false`. Nothing else, no name or email. |
 | `jobhunt overview` | Where your search stands: stages, tasks, interviews, jobs in Applied. |
+| `jobhunt call OPERATION --args JSON` | Calls any operation in the [API reference](https://jobhunt.app/support/developers/api) and prints its result. `jobhunt operations list` lists them. |
 | `jobhunt activity [--days N]` | The actions you recorded each day, for a contribution graph. |
-| `jobhunt jobs save URL` | Saves a posting link to To Apply, as your assistant would. |
+| `jobhunt jobs save URL` | Saves a posting link to To Apply, as your AI would. |
 
 Add `--json` for one compact line of JSON; scripts and plugins should always use it. On success the
 exit code is `0` and nothing is written to stderr. On failure stdout is empty, stderr has one line,
