@@ -1,43 +1,132 @@
-# Publishes the `jobhunt` package to npm with build provenance (#1263).
-# Trigger: push a tag `vX.Y.Z` that equals cli/package.json's version. Nothing else publishes.
-# The only secret is NPM_TOKEN (a publish-scoped automation token, set in this repo's Actions secrets).
+# Publishes the `jobhunt` package to npm with build provenance.
+#
+# - Started by hand only, from main only. It is a dry run unless dry_run is switched off.
+# - npm Trusted Publishing: npm accepts this workflow's short-lived GitHub identity, so no npm token
+#   exists here or in the repository's secrets.
+# - The file that is checked is the file that is published: later jobs never rebuild it.
+# - npm matches the repository, this file's name and the environment `npm-publish`. Renaming any of
+#   them breaks publishing until the package's trusted publisher on npm is set up again.
+# - GitHub-hosted runners only: npm refuses self-hosted runners.
 name: Publish
 
 on:
-  push:
-    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Check and pack only. Switch off to publish to npm.
+        required: true
+        default: true
+        type: boolean
 
-permissions:
-  contents: read
+permissions: {}
+
+# Two publishes must never run at once. A second run waits; none is cancelled.
+concurrency:
+  group: npm-publish
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
 
 jobs:
-  publish:
-    runs-on: ubuntu-latest
-    environment: npm-publish   # require a reviewer in repository settings so a tag alone cannot publish
+  package:
+    name: Check and pack
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     permissions:
       contents: read
-      id-token: write          # lets npm sign the provenance statement for this exact run
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+      integrity: ${{ steps.check.outputs.integrity }}
     steps:
+      - name: Main only
+        run: |
+          [ "$GITHUB_REF" = "refs/heads/main" ] || { echo "Runs from main only. Nothing was published."; exit 1; }
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
+      # No dependency cache: other workflows could write to it.
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: '22.23.3'
-          registry-url: 'https://registry.npmjs.org'
-      - name: Tag must match the package version
+          node-version: 22.23.3
+      - run: npm install --global --ignore-scripts npm@10.9.2
+      - name: Install without scripts
+        run: npm ci --ignore-scripts
+      - name: Types, tests and build
+        run: npm run verify
+      - name: Pack, and install the packed file in an empty project
+        run: npm run --silent pack:smoke > "$RUNNER_TEMP/package-report.json"
+      - name: Check the packed file and npm's versions
+        id: check
         run: |
-          version="$(node -p "require('./cli/package.json').version")"
-          test "refs/tags/v${version}" = "${GITHUB_REF}" || { echo "Tag ${GITHUB_REF_NAME} does not match package version ${version}"; exit 1; }
-      - run: npm ci --ignore-scripts
-      - run: npm run verify
-      - run: npm run pack:smoke
-      - name: Publish with provenance
-        working-directory: cli
-        run: npm publish --provenance --access public
+          mkdir "$RUNNER_TEMP/release"
+          cp "$(jq -er .artifact "$RUNNER_TEMP/package-report.json")" "$RUNNER_TEMP/release/jobhunt.tgz"
+          node scripts/check-publish.mjs "$RUNNER_TEMP/release/jobhunt.tgz" --registry > "$RUNNER_TEMP/check.json"
+          jq -er '"version=\(.version)", "integrity=\(.integrity)"' "$RUNNER_TEMP/check.json" >> "$GITHUB_OUTPUT"
+          jq -er '"jobhunt \(.version), packed and checked\n\nChecksum: `\(.integrity)`\n\nFiles: \(.files | join(", "))\n"' "$RUNNER_TEMP/check.json" >> "$GITHUB_STEP_SUMMARY"
+          echo "Source revision: $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: jobhunt-package
+          path: ${{ runner.temp }}/release/jobhunt.tgz
+          if-no-files-found: error
+          retention-days: 7
+
+  # The only job that can ask for an identity. It checks out nothing and runs no repository code.
+  publish:
+    name: Publish to npm
+    needs: package
+    if: ${{ github.ref == 'refs/heads/main' && !inputs.dry_run }}
+    runs-on: ubuntu-24.04
+    environment: npm-publish
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write # npm's sign-in and the provenance statement for this exact run
+    steps:
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22.23.3
+      # Trusted Publishing needs npm 11.5.1 or newer; Node 22 brings npm 10.
+      - run: npm install --global --ignore-scripts npm@11.20.0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: jobhunt-package
+          path: release
+      - name: Publish the checked file with provenance
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-      - name: Record checksum and source revision
+          INTEGRITY: ${{ needs.package.outputs.integrity }}
         run: |
-          npm view "jobhunt@$(node -p "require('./cli/package.json').version")" dist.integrity dist.shasum >> "$GITHUB_STEP_SUMMARY"
-          echo "Source revision: ${GITHUB_SHA}" >> "$GITHUB_STEP_SUMMARY"
+          actual="sha512-$(openssl dgst -sha512 -binary release/jobhunt.tgz | base64 -w0)"
+          [ "$actual" = "$INTEGRITY" ] || { echo "This is not the file that was checked. Nothing was published."; exit 1; }
+          npm publish ./release/jobhunt.tgz --provenance --access public --tag latest --ignore-scripts
+
+  # A clean machine, as a new user has it. Never signs in and never reads an account.
+  installed:
+    name: Install from npm
+    needs: [package, publish]
+    runs-on: ubuntu-24.04
+    # node:22.23.3-bookworm-slim
+    container: node@sha256:3ed98443660ff48413b5af19ecefce3b9d50845a901a43420d47cc63a9fddbe9
+    timeout-minutes: 15
+    permissions: {}
+    steps:
+      - name: Install the new version and ask for its version and help
+        env:
+          VERSION: ${{ needs.package.outputs.version }}
+          INTEGRITY: ${{ needs.package.outputs.integrity }}
+        run: |
+          # npm can take a few minutes to show a new version.
+          for attempt in $(seq 1 20); do
+            published="$(npm view "jobhunt@$VERSION" dist.integrity --prefer-online 2>/dev/null || true)"
+            [ -z "$published" ] || break
+            echo "Not on npm yet (try $attempt)."
+            sleep 15
+          done
+          [ "$published" = "$INTEGRITY" ] || { echo "npm does not serve the file that was checked."; exit 1; }
+          npm install --global --ignore-scripts --prefer-online "jobhunt@$VERSION"
+          [ "$(jobhunt --version)" = "$VERSION" ] || { echo "jobhunt --version is not $VERSION."; exit 1; }
+          jobhunt --help > help.txt
+          grep -q 'auth login' help.txt
+          echo "jobhunt $VERSION installs from npm and starts." >> "$GITHUB_STEP_SUMMARY"
